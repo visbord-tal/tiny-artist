@@ -1,9 +1,24 @@
-import { useRef, useEffect, useState } from 'react'
+import { useRef, useEffect, useState, useMemo } from 'react'
 import HomeScreen from './HomeScreen'
 import { savePainting } from './storage'
 import { useLang } from './LangContext'
 import LangPicker from './LangPicker'
 import './App.css'
+
+const SPEEDS = { slow: 1200, normal: 700, fast: 300 }
+
+function parseSVGElements(svgString) {
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(svgString, 'image/svg+xml')
+  const svg = doc.querySelector('svg')
+  return svg ? Array.from(svg.children).map(el => el.outerHTML) : []
+}
+
+function getElementLabel(outerHTML, labels) {
+  const tag = outerHTML.match(/^<(\w+)/)?.[1] ?? ''
+  return labels[tag] ?? labels.default
+}
+
 
 function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
   const { t } = useLang()
@@ -19,9 +34,33 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
   const [showBackPrompt, setShowBackPrompt] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
   const [fillMode, setFillMode] = useState(false)
+  const [eraserMode, setEraserMode] = useState(false)
   const [isDirty, setIsDirty] = useState(false)
+  const [showDemo, setShowDemo] = useState(false)
+  const [demoStep, setDemoStep] = useState(1)
+  const [demoPlaying, setDemoPlaying] = useState(false)
+  const [demoSpeed, setDemoSpeed] = useState('normal')
 
-  const colors = ['#e74c3c', '#e67e22', '#f1c40f', '#2ecc71', '#3498db', '#9b59b6', '#1abc9c', '#000000', '#ffffff']
+  const colors = [
+    // Red
+    '#ff6b6b', '#e74c3c', '#922b21',
+    // Orange
+    '#ffab76', '#e67e22', '#a04000',
+    // Yellow
+    '#fff176', '#f1c40f', '#b7950b',
+    // Green
+    '#82e0aa', '#2ecc71', '#1a7a47',
+    // Teal
+    '#76d7c4', '#1abc9c', '#0e7564',
+    // Blue
+    '#85c1e9', '#3498db', '#1a5276',
+    // Purple
+    '#c39bd3', '#9b59b6', '#5b2c6f',
+    // Brown
+    '#d2a679', '#a0522d', '#5d3217',
+    // Black / Gray / White
+    '#000000', '#888888', '#ffffff',
+  ]
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -38,6 +77,16 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }
   }, [])
+
+  const demoElements = useMemo(() => parseSVGElements(drawing.svg), [drawing.svg])
+  const demoTotal = demoElements.length
+
+  useEffect(() => {
+    if (!showDemo || !demoPlaying) return
+    if (demoStep >= demoTotal) { setDemoPlaying(false); return }
+    const id = setTimeout(() => setDemoStep(s => Math.min(s + 1, demoTotal)), SPEEDS[demoSpeed])
+    return () => clearTimeout(id)
+  }, [showDemo, demoPlaying, demoStep, demoSpeed, demoTotal])
 
   function getPos(e, canvas) {
     const rect = canvas.getBoundingClientRect()
@@ -71,7 +120,7 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
     ctx.beginPath()
     ctx.moveTo(lastPos.current.x, lastPos.current.y)
     ctx.lineTo(pos.x, pos.y)
-    ctx.strokeStyle = color
+    ctx.strokeStyle = eraserMode ? '#ffffff' : color
     ctx.lineWidth = brushSize
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
@@ -180,7 +229,16 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
     onBack()
   }
 
+  function startDemo() {
+    setShowRef(true)
+    setShowDemo(true)
+    setDemoStep(1)
+    setDemoPlaying(true)
+  }
+
   const drawingName = t.drawings[drawing.id] ?? drawing.name
+  const partialDemoSvg = `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${demoElements.slice(0, demoStep).join('')}</svg>`
+  const demoCurrentLabel = demoStep > 0 ? getElementLabel(demoElements[demoStep - 1], t.demoLabels) : ''
 
   return (
     <div className="app">
@@ -200,7 +258,7 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
               key={c}
               className={`color-btn ${c === color ? 'active' : ''}`}
               style={{ backgroundColor: c }}
-              onClick={() => setColor(c)}
+              onClick={() => { setColor(c); setEraserMode(false) }}
             />
           ))}
         </div>
@@ -216,17 +274,22 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
           ))}
         </div>
         <button
-          className={`fill-btn ${fillMode ? 'active' : ''}`}
-          onClick={() => setFillMode(!fillMode)}
+          className={`tool-mode-btn fill-btn ${fillMode ? 'active' : ''}`}
+          onClick={() => { setFillMode(f => !f); setEraserMode(false); isDrawing.current = false }}
         >{t.fill}</button>
+        <button
+          className={`tool-mode-btn eraser-btn ${eraserMode ? 'active' : ''}`}
+          onClick={() => { setEraserMode(e => !e); setFillMode(false); isDrawing.current = false }}
+        >{t.eraser}</button>
         <button className="undo-btn" onClick={undo} disabled={!canUndo}>{t.undo}</button>
         <button className="clear-btn" onClick={clearCanvas}>{t.clear}</button>
+        <button className="demo-btn" onClick={startDemo}>{t.watchDemo}</button>
       </div>
 
       <div className="canvas-area">
         <canvas
           ref={canvasRef}
-          className={`canvas ${fillMode ? 'fill-cursor' : ''}`}
+          className={`canvas ${fillMode ? 'fill-cursor' : eraserMode ? 'eraser-cursor' : ''}`}
           onMouseDown={fillMode ? handleFill : startDrawing}
           onMouseMove={fillMode ? undefined : draw}
           onMouseUp={fillMode ? undefined : stopDrawing}
@@ -237,14 +300,53 @@ function DrawingCanvas({ drawing, savedPainting, onBack, onSaved }) {
         />
 
         <div className="reference-panel">
-          <button className="ref-toggle" onClick={() => setShowRef(!showRef)}>
-            {showRef ? t.hide : t.reference}
-          </button>
-          {showRef && (
-            <div
-              className="ref-image"
-              dangerouslySetInnerHTML={{ __html: drawing.svg }}
-            />
+          {!showRef ? (
+            <button className="ref-toggle" onClick={() => setShowRef(true)}>
+              {showDemo ? t.watchDemo : t.reference}
+            </button>
+          ) : (
+            <div className="ref-panel-inner">
+              <div className="ref-tabs">
+                <button
+                  className={`ref-tab ${!showDemo ? 'active' : ''}`}
+                  onClick={() => setShowDemo(false)}
+                  title={t.reference}
+                >👁</button>
+                <button
+                  className={`ref-tab ${showDemo ? 'active' : ''}`}
+                  onClick={() => setShowDemo(true)}
+                  title={t.watchDemo}
+                >🎬</button>
+                <button className="ref-hide-btn" onClick={() => setShowRef(false)}>✕</button>
+              </div>
+              <div
+                className="ref-image"
+                dangerouslySetInnerHTML={{ __html: showDemo ? partialDemoSvg : drawing.svg }}
+              />
+              {showDemo && (
+                <div className="demo-inline">
+                  <div className="demo-inline-info">
+                    <span className="demo-inline-step">{t.demoStep(demoStep, demoTotal)}</span>
+                    <span className="demo-inline-label">{demoCurrentLabel}</span>
+                  </div>
+                  <div className="demo-inline-controls">
+                    <button className="demo-mini-btn" onClick={() => setDemoStep(s => Math.max(s - 1, 1))} disabled={demoStep <= 1}>◀</button>
+                    <button className="demo-mini-btn" onClick={() => {
+                      if (demoStep >= demoTotal) { setDemoStep(1); setDemoPlaying(true) }
+                      else setDemoPlaying(p => !p)
+                    }}>{demoPlaying ? '⏸' : '▶'}</button>
+                    <button className="demo-mini-btn" onClick={() => setDemoStep(s => Math.min(s + 1, demoTotal))} disabled={demoStep >= demoTotal}>▶▶</button>
+                  </div>
+                  <div className="demo-speed-btns">
+                    {['slow', 'normal', 'fast'].map(s => (
+                      <button key={s} className={`demo-speed-btn ${demoSpeed === s ? 'active' : ''}`} onClick={() => setDemoSpeed(s)}>
+                        {t['demo' + s.charAt(0).toUpperCase() + s.slice(1)]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
